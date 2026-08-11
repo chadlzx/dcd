@@ -1,0 +1,23 @@
+defaults:
+    - method: null
+    - _self_
+
+
+dataset:
+    name: null
+    size: null
+    use_fewshot: False
+
+
+test_speed: True
+max_prompt_len: -1
+
+save_path: null
+seed: 42
+enable_reporter: True
+report_dir: null
+session_name: null  # 自定义 session 名称，用于生成独立的结果文件
+
+hydra:
+    run:
+        dir: ./results/singlerun/results/${now:%Y-%m-%d}/${now:%H-%M-%S}

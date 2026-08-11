@@ -1,0 +1,22 @@
+defaults:
+  - default
+  - _self_
+
+name: SGLangSmall
+engine_type: sglang
+
+generate:
+  temperature: 0.0
+  max_tokens: 256
+  top_p: 1.0
+  top_k: -1
+
+llm:
+  model: ${..model}
+  trust_remote_code: true
+  dtype: bfloat16
+  tensor_parallel_size: 1
+  disable_cuda_graph: true
+  max_running_requests: 1
+  context_length: 4096
+  mem_fraction_static: 0.8

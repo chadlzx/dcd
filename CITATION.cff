@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the accompanying DCD paper."
+title: "DCD: Decoupled Contrastive Decoding Runtime and Experiment Harness"
+type: software
+version: 0.1.0
+repository-code: "https://github.com/chadlzx/dcd"
+license: Apache-2.0
+authors:
+  - family-names: Liu
+    given-names: Zhixuan
+    affiliation: "Shanghai Jiao Tong University; Shanghai Artificial Intelligence Laboratory"
+    email: lzx993124494@sjtu.edu.cn
+  - family-names: Dong
+    given-names: Zhichen
+    affiliation: "Shanghai Jiao Tong University; Shanghai Artificial Intelligence Laboratory"
+  - family-names: Wang
+    given-names: Yuanfu
+    affiliation: "Shanghai Artificial Intelligence Laboratory"
+  - family-names: Yang
+    given-names: Chao
+    affiliation: "Shanghai Artificial Intelligence Laboratory"
+preferred-citation:
+  type: article
+  title: "Decoupled Contrastive Decoding via Expert-Aligned Drafting"
+  year: 2026
+  authors:
+    - family-names: Liu
+      given-names: Zhixuan
+    - family-names: Dong
+      given-names: Zhichen
+    - family-names: Wang
+      given-names: Yuanfu
+    - family-names: Yang
+      given-names: Chao

@@ -1,0 +1,36 @@
+defaults:
+  - default
+  - _self_
+
+name: DCDFull
+engine_type: sglang
+
+small_model: null
+draft_model: null
+alpha: 0.1
+
+generate:
+  temperature: 0.0
+  max_tokens: 256
+  top_p: 1.0
+  top_k: -1
+
+llm:
+  model: ${..model}
+  trust_remote_code: true
+  dtype: bfloat16
+  tensor_parallel_size: 1
+  disable_cuda_graph: true
+  speculative_algorithm: CONTRASTIVE
+  contrastive_method: dcd
+  contrastive_amateur_model_path: ${..small_model}
+  contrastive_alpha: ${..alpha}
+  # contrastive_temperature: 1.0
+  # contrastive_plausibility_threshold: 0.1
+  speculative_draft_model_path: ${..draft_model}
+  speculative_num_steps: 5
+  speculative_eagle_topk: 4
+  speculative_num_draft_tokens: 20
+  max_running_requests: 1
+  context_length: 4096
+  mem_fraction_static: 0.5

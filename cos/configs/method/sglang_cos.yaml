@@ -1,0 +1,35 @@
+defaults:
+  - default
+  - _self_
+
+name: CoS
+engine_type: sglang
+
+small_model: null
+alpha: 0.1
+
+generate:
+  temperature: 0.0
+  max_tokens: 256
+  top_p: 1.0
+  top_k: -1
+
+llm:
+  model: ${..model}
+  trust_remote_code: true
+  dtype: bfloat16
+  tensor_parallel_size: 1
+  disable_cuda_graph: true
+  speculative_algorithm: SCD
+  contrastive_method: cos
+  contrastive_amateur_model_path: ${..small_model}
+  contrastive_alpha: ${..alpha}
+  # contrastive_temperature: 1.0
+  max_running_requests: 1
+  context_length: 4096
+  speculative_num_steps: 5
+  speculative_eagle_topk: 1
+  speculative_num_draft_tokens: 6
+  mem_fraction_static: 0.5
+  scd_enable_lazy_bonus_forward: true
+  scd_enable_speculative_lookahead: true

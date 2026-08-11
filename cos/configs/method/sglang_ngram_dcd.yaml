@@ -1,0 +1,36 @@
+defaults:
+  - default
+  - _self_
+
+# SGLang NGRAM_DCD: n-gram proposal with contrastive target verification.
+# The release default keeps flashinfer, single-request scheduling, and 4096 context.
+
+name: NGRAM_DCD
+engine_type: sglang
+
+small_model: null
+alpha: 0.0
+
+llm:
+  model: ${..model}
+  trust_remote_code: true
+  dtype: bfloat16
+  tensor_parallel_size: 1
+  disable_cuda_graph: true
+  attention_backend: flashinfer
+  mem_fraction_static: 0.5
+  speculative_algorithm: NGRAM_DCD
+  contrastive_amateur_model_path: ${..small_model}
+  contrastive_alpha: ${..alpha}
+  contrastive_temperature: 1.0
+  contrastive_plausibility_threshold: 0.1
+  speculative_num_draft_tokens: 5
+  speculative_ngram_min_match_window_size: 1
+  speculative_ngram_max_match_window_size: 12
+  speculative_ngram_min_bfs_breadth: 1
+  speculative_ngram_max_bfs_breadth: 1
+  speculative_ngram_match_type: BFS
+  speculative_ngram_branch_length: 18
+  speculative_ngram_capacity: 10000000
+  max_running_requests: 1
+  context_length: 4096

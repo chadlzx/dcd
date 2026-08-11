@@ -1,0 +1,30 @@
+DCD
+Copyright 2026 the DCD authors.
+
+This product includes software developed by the SGLang project
+(https://github.com/sgl-project/sglang), licensed under the Apache License 2.0.
+The vendored Python runtime is based on upstream commit
+59911195417ec64a8055a163cdcb9d089532f0a8.
+
+The DCD release modifies the upstream runtime in and around the speculative
+decoding configuration, scheduling, worker, batch, logits-processing, and
+verification paths. The principal retained DCD modules and focused tests are:
+
+- sglang/python/sglang/srt/managers/pure_cd_worker.py
+- sglang/python/sglang/srt/speculative/contrastive_*.py
+- sglang/python/sglang/srt/speculative/dcd_worker.py
+- sglang/python/sglang/srt/speculative/linear_dcd_worker.py
+- sglang/python/sglang/srt/speculative/lookahead_dcd_worker.py
+- sglang/python/sglang/srt/speculative/ngram_dcd_worker.py
+- sglang/test/srt/test_contrastive_runtime.py
+- sglang/test/srt/test_ngram_dcd_correctness.py
+- sglang/test/srt/test_ngram_dcd_server_smoke.py
+
+Additional integration changes are present in the SGLang server arguments,
+scheduler, scheduler output processor, CUDA graph runner, model runner,
+speculative data structures, EAGLE worker and tree builder, n-gram utilities,
+runtime utilities, and logits processor. Upstream copyright notices and the
+SGLang Apache-2.0 license are preserved in sglang/LICENSE.
+
+Benchmark datasets and model checkpoints are not included and are not covered
+by the repository's Apache-2.0 license. See THIRD_PARTY_ASSETS.md.
