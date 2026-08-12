@@ -434,28 +434,38 @@ class LinearDCDWorker:
             role_state.out_cache_loc = getattr(batch, "small_out_cache_loc", None)
         return role_state
     
-    def _get_sampling_params(self, batch: ScheduleBatch) -> Tuple[float, int, float]:
+    def _get_sampling_params(self, batch: ScheduleBatch):
         """
-        从 batch 中获取采样参数。
-        
-        对于 SCD，我们使用批次中第一个请求的采样参数。
-        在实际应用中，批次内的请求可能有不同的采样参数，
-        但为了简化，我们暂时只使用第一个请求的参数。
-        
-        TODO: 支持批次内不同请求的不同采样参数
+        从 batch 中获取每个请求的采样参数。
         
         Args:
             batch: 当前批次
         
         Returns:
-            Tuple[float, int, float]: (temperature, top_k, top_p)
+            Tuple[Tensor | float, Tensor | int, Tensor | float]:
+                (temperature, top_k, top_p)
         """
+        if getattr(batch, "sampling_info", None) is not None:
+            return (
+                batch.sampling_info.temperatures.squeeze(-1),
+                batch.sampling_info.top_ks,
+                batch.sampling_info.top_ps,
+            )
         if batch.reqs and hasattr(batch.reqs[0], 'sampling_params'):
-            sp = batch.reqs[0].sampling_params
-            temperature = getattr(sp, 'temperature', 0.0)
-            top_k = getattr(sp, 'top_k', -1)
-            top_p = getattr(sp, 'top_p', 1.0)
-            return temperature, top_k, top_p
+            return (
+                torch.tensor(
+                    [getattr(req.sampling_params, "temperature", 0.0) for req in batch.reqs],
+                    device=batch.device,
+                ),
+                torch.tensor(
+                    [getattr(req.sampling_params, "top_k", -1) for req in batch.reqs],
+                    device=batch.device,
+                ),
+                torch.tensor(
+                    [getattr(req.sampling_params, "top_p", 1.0) for req in batch.reqs],
+                    device=batch.device,
+                ),
+            )
         
         # 默认参数 (贪婪采样)
         return 0.0, -1, 1.0
@@ -597,6 +607,7 @@ class LinearDCDWorker:
             large_logits=target_logits,
             small_logits=draft_logits,
             alpha=self.contrastive_alpha,
+            temperature=self.contrastive_temperature,
             plausibility_threshold=self.contrastive_plausibility_threshold,
             mode=self.contrastive_mode
         )
@@ -1234,6 +1245,7 @@ class LinearDCDWorker:
                 large_logits=target_verify_logits,  # [B*K, V]
                 small_logits=draft_logits_flat,  # [B*K, V]
                 alpha=self.contrastive_alpha,
+                temperature=self.contrastive_temperature,
                 plausibility_threshold=self.contrastive_plausibility_threshold,
                 mode=self.contrastive_mode,
             )
@@ -1294,6 +1306,7 @@ class LinearDCDWorker:
                 large_logits=target_logits,  # [B*K, V]
                 small_logits=draft_logits,  # [B*K, V]
                 alpha=self.contrastive_alpha,
+                temperature=self.contrastive_temperature,
                 plausibility_threshold=self.contrastive_plausibility_threshold,
                 mode=self.contrastive_mode,
             )
@@ -1511,7 +1524,7 @@ class LinearDCDWorker:
         
         # 第一步：先验证 K 个 token
         # 使用贪婪或概率采样验证
-        if temperature < 1e-6 or top_k == 1:
+        if SpeculativeSampler.is_all_greedy(temperature, top_k):
             # 贪婪模式
             preliminary_accept, preliminary_verified, needs_bonus = self._verify_tokens_greedy(
                 draft_tokens, contrastive_verify_reshaped, bs, K
@@ -1531,6 +1544,11 @@ class LinearDCDWorker:
         bonus_indices = torch.where(needs_bonus)[0]
         
         if len(bonus_indices) > 0:
+            bonus_temperature, bonus_top_k, bonus_top_p = (
+                SpeculativeSampler.select_parameters(
+                    bonus_indices, temperature, top_k, top_p
+                )
+            )
             bonus_indices_cpu = bonus_indices.detach().cpu().tolist()
             
             # 获取这些序列最后一个 draft token (gen_{K-1})
@@ -1555,6 +1573,7 @@ class LinearDCDWorker:
                 large_logits=target_bonus_logits[bonus_indices],  # [num_bonus, V]
                 small_logits=draft_bonus_logits,  # [num_bonus, V]
                 alpha=self.contrastive_alpha,
+                temperature=self.contrastive_temperature,
                 plausibility_threshold=self.contrastive_plausibility_threshold,
                 mode=self.contrastive_mode,
             )  # [num_bonus, V]
@@ -1562,9 +1581,9 @@ class LinearDCDWorker:
             # 从对比分布中采样 bonus token
             bonus_tokens = sample_from_logits(
                 contrastive_bonus_logits,
-                temperature=temperature,
-                top_k=top_k,
-                top_p=top_p,
+                temperature=bonus_temperature,
+                top_k=bonus_top_k,
+                top_p=bonus_top_p,
             )  # [num_bonus]
             
             # 更新需要 bonus 的序列的 verified_id
@@ -1658,31 +1677,18 @@ class LinearDCDWorker:
                 - verified_id: 验证后的 token ID [B]
                 - needs_bonus: 是否需要 bonus [B] (bool tensor)
         """
-        # 计算 Target 概率分布 (从 contrastive logits)
-        target_scaled = contrastive_verify_logits / temperature
-        
-        if top_k > 0 and top_k < target_scaled.shape[-1]:
-            top_k_values, _ = torch.topk(target_scaled, top_k, dim=-1)
-            min_top_k = top_k_values[:, :, -1].unsqueeze(-1)
-            target_scaled = torch.where(
-                target_scaled < min_top_k,
-                torch.full_like(target_scaled, float('-inf')),
-                target_scaled
-            )
-        target_probs = torch.softmax(target_scaled, dim=-1)  # [B, K, V]
-        
-        # 计算 Draft 概率分布
-        draft_scaled = draft_logits / temperature
-        
-        if top_k > 0 and top_k < draft_scaled.shape[-1]:
-            top_k_values, _ = torch.topk(draft_scaled, top_k, dim=-1)
-            min_top_k = top_k_values[:, :, -1].unsqueeze(-1)
-            draft_scaled = torch.where(
-                draft_scaled < min_top_k,
-                torch.full_like(draft_scaled, float('-inf')),
-                draft_scaled
-            )
-        draft_probs = torch.softmax(draft_scaled, dim=-1)  # [B, K, V]
+        target_probs = SpeculativeSampler._filtered_probs(
+            contrastive_verify_logits,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+        )
+        draft_probs = SpeculativeSampler._filtered_probs(
+            draft_logits,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+        )
         
         # draft 生成的 tokens (不包括 first_token)
         draft_generated = draft_tokens[:, 1:].long()  # [B, K]
@@ -1872,7 +1878,7 @@ class LinearDCDWorker:
         contrastive_logits = contrastive_logits.reshape(bs, K, -1)
         
         # 贪婪模式: 直接比较 argmax 结果
-        if temperature < 1e-6 or top_k == 1:
+        if SpeculativeSampler.is_all_greedy(temperature, top_k):
             return self._speculative_sample_greedy(draft_tokens, contrastive_logits, bs, K)
         
         # 概率模式: 使用推测采样拒绝算法
@@ -1973,36 +1979,21 @@ class LinearDCDWorker:
             top_k: top-k 过滤参数
             top_p: top-p 过滤参数
         """
-        # 计算 Target 概率分布 (从 contrastive logits)
-        # contrastive_logits: [B, K, V]，前 K-1 个用于验证
-        target_scaled = contrastive_logits / temperature
-        
-        # 应用 top-k 过滤到 target
-        if top_k > 0 and top_k < target_scaled.shape[-1]:
-            top_k_values, _ = torch.topk(target_scaled, top_k, dim=-1)
-            min_top_k = top_k_values[:, :, -1].unsqueeze(-1)
-            target_scaled = torch.where(
-                target_scaled < min_top_k,
-                torch.full_like(target_scaled, float('-inf')),
-                target_scaled
-            )
-        target_probs = torch.softmax(target_scaled, dim=-1)  # [B, K, V]
-        
-        # 计算 Draft 概率分布 (从 draft_logits)
-        # draft_logits 维度可能是 [B, K-1, V] 或 [B, K, V]，取前 K-1 个用于验证
+        target_probs = SpeculativeSampler._filtered_probs(
+            contrastive_logits,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+        )
+
+        # draft_logits may be [B, K-1, V] or [B, K, V].
         draft_logits_verify = draft_logits[:, :K-1, :]  # [B, K-1, V]
-        draft_scaled = draft_logits_verify / temperature
-        
-        # 应用相同的 top-k 过滤到 draft
-        if top_k > 0 and top_k < draft_scaled.shape[-1]:
-            top_k_values, _ = torch.topk(draft_scaled, top_k, dim=-1)
-            min_top_k = top_k_values[:, :, -1].unsqueeze(-1)
-            draft_scaled = torch.where(
-                draft_scaled < min_top_k,
-                torch.full_like(draft_scaled, float('-inf')),
-                draft_scaled
-            )
-        draft_probs = torch.softmax(draft_scaled, dim=-1)  # [B, K-1, V]
+        draft_probs = SpeculativeSampler._filtered_probs(
+            draft_logits_verify,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+        )
         
         # draft 生成的 tokens (不包括 verified_id)，取前 K-1 个用于验证
         draft_generated = draft_tokens[:, 1:K].long()  # [B, K-1]

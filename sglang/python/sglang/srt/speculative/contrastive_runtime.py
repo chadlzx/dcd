@@ -14,6 +14,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import torch
 
+from sglang.srt.speculative.sampling_utils import top_k_top_p_normalize_probs
+
 
 class ContrastiveMethod(str, Enum):
     PURE_CD = "pure_cd"
@@ -162,9 +164,7 @@ class ContrastiveMethodConfig:
             )
 
         if self.method == ContrastiveMethod.DCD and not self.draft_model_path:
-            raise ValueError(
-                "speculative_draft_model_path must be specified for dcd"
-            )
+            raise ValueError("speculative_draft_model_path must be specified for dcd")
 
         if self.uses_linear_speculation:
             if not getattr(server_args, "scd_enable_lazy_bonus_forward", False):
@@ -175,9 +175,10 @@ class ContrastiveMethodConfig:
                 raise ValueError(
                     f"{self.method.value} currently supports only page_size=1"
                 )
-            if getattr(server_args, "enable_dp_attention", False) or getattr(
-                server_args, "dp_size", 1
-            ) > 1:
+            if (
+                getattr(server_args, "enable_dp_attention", False)
+                or getattr(server_args, "dp_size", 1) > 1
+            ):
                 raise ValueError(
                     f"{self.method.value} does not currently support DP attention or dp_size > 1"
                 )
@@ -522,7 +523,11 @@ class BatchRoleState:
             self.seq_lens_sum = int(seq_lens_sum)
 
         if capture_spec_info:
-            self.spec_info = spec_info if spec_info is not None else getattr(batch, "spec_info", None)
+            self.spec_info = (
+                spec_info
+                if spec_info is not None
+                else getattr(batch, "spec_info", None)
+            )
 
     def filter_batch(
         self,
@@ -537,7 +542,9 @@ class BatchRoleState:
             self.req_pool_indices = self.req_pool_indices[keep_indices_device]
         if self.spec_info is not None and hasattr(self.spec_info, "filter_batch"):
             try:
-                self.spec_info.filter_batch(keep_indices_device, has_been_filtered=False)
+                self.spec_info.filter_batch(
+                    keep_indices_device, has_been_filtered=False
+                )
             except TypeError:
                 self.spec_info.filter_batch(keep_indices_device)
         self.seq_lens_sum = seq_lens_sum
@@ -776,9 +783,7 @@ class ContrastiveScorer:
         if self.preserve_legacy_small_only and alpha <= self.small_only_alpha_threshold:
             return small_logits
 
-        large_logits, small_logits = self._align_vocab_sizes(
-            large_logits, small_logits
-        )
+        large_logits, small_logits = self._align_vocab_sizes(large_logits, small_logits)
 
         if mode == "probability":
             large_probs = torch.softmax(large_logits, dim=-1)
@@ -796,9 +801,9 @@ class ContrastiveScorer:
 
         if self.enable_plausibility_mask and plausibility_threshold > 0:
             large_probs = torch.softmax(large_logits, dim=-1)
-            threshold = plausibility_threshold * large_probs.max(
-                dim=-1, keepdim=True
-            ).values
+            threshold = (
+                plausibility_threshold * large_probs.max(dim=-1, keepdim=True).values
+            )
             mask = large_probs >= threshold
             contrastive_logits = torch.where(
                 mask,
@@ -818,6 +823,55 @@ class ContrastiveScorer:
 
 class SpeculativeSampler:
     @staticmethod
+    def _expand_parameter(
+        value: Any,
+        logits: torch.Tensor,
+        *,
+        dtype: torch.dtype,
+        name: str,
+    ) -> torch.Tensor:
+        """Broadcast a scalar or one value per request over logit positions."""
+        leading_shape = logits.shape[:-1]
+        value_tensor = torch.as_tensor(
+            value, device=logits.device, dtype=dtype
+        ).reshape(-1)
+        num_rows = 1
+        for dim in leading_shape:
+            num_rows *= dim
+
+        if value_tensor.numel() == 1:
+            return value_tensor.expand(num_rows)
+        if value_tensor.numel() == num_rows:
+            return value_tensor
+        if leading_shape and value_tensor.numel() == leading_shape[0]:
+            repeats = num_rows // leading_shape[0]
+            return value_tensor.repeat_interleave(repeats)
+        raise ValueError(
+            f"{name} has {value_tensor.numel()} values for logits shape "
+            f"{tuple(logits.shape)}"
+        )
+
+    @staticmethod
+    def is_all_greedy(temperature: Any, top_k: Any) -> bool:
+        temperature_tensor = torch.as_tensor(temperature)
+        top_k_tensor = torch.as_tensor(top_k)
+        temperature_tensor, top_k_tensor = torch.broadcast_tensors(
+            temperature_tensor, top_k_tensor
+        )
+        return bool(torch.all((temperature_tensor < 1e-6) | (top_k_tensor == 1)))
+
+    @staticmethod
+    def select_parameters(indices: torch.Tensor, *values: Any) -> Tuple[Any, ...]:
+        """Select request-level sampling parameters for a batch subset."""
+        selected = []
+        for value in values:
+            value_tensor = torch.as_tensor(value, device=indices.device).reshape(-1)
+            selected.append(
+                value_tensor if value_tensor.numel() == 1 else value_tensor[indices]
+            )
+        return tuple(selected)
+
+    @staticmethod
     def sample_from_logits(
         logits: torch.Tensor,
         *,
@@ -825,49 +879,23 @@ class SpeculativeSampler:
         top_k: int = -1,
         top_p: float = 1.0,
     ) -> torch.Tensor:
-        original_shape = logits.shape
         reshape_back = logits.dim() == 3
         if reshape_back:
             bs, k, vocab_size = logits.shape
-            logits = logits.reshape(-1, vocab_size)
         else:
-            bs = logits.shape[0]
-            k = 1
+            bs, k = logits.shape[0], 1
 
-        if temperature < 1e-6 or top_k == 1:
-            sampled = torch.argmax(logits, dim=-1)
-        else:
-            scaled_logits = logits / temperature
-            if top_k > 0 and top_k < scaled_logits.shape[-1]:
-                top_k_values, _ = torch.topk(scaled_logits, top_k, dim=-1)
-                min_top_k = top_k_values[:, -1].unsqueeze(-1)
-                scaled_logits = torch.where(
-                    scaled_logits < min_top_k,
-                    torch.full_like(scaled_logits, float("-inf")),
-                    scaled_logits,
-                )
-            if top_p < 1.0:
-                scaled_logits = SpeculativeSampler._apply_top_p(
-                    scaled_logits, top_p
-                )
-            probs = torch.softmax(scaled_logits, dim=-1)
-            sampled = torch.multinomial(probs, num_samples=1).squeeze(-1)
+        probs = SpeculativeSampler._filtered_probs(
+            logits,
+            temperature=temperature,
+            top_k=top_k,
+            top_p=top_p,
+        ).reshape(-1, logits.shape[-1])
+        sampled = torch.multinomial(probs, num_samples=1).squeeze(-1)
 
         if reshape_back:
             sampled = sampled.reshape(bs, k)
         return sampled
-
-    @staticmethod
-    def _apply_top_p(logits: torch.Tensor, top_p: float) -> torch.Tensor:
-        sorted_logits, sorted_indices = torch.sort(logits, descending=True, dim=-1)
-        sorted_probs = torch.softmax(sorted_logits, dim=-1)
-        cumulative_probs = torch.cumsum(sorted_probs, dim=-1)
-        sorted_remove = cumulative_probs > top_p
-        sorted_remove[..., 1:] = sorted_remove[..., :-1].clone()
-        sorted_remove[..., 0] = False
-        remove = torch.zeros_like(sorted_remove)
-        remove.scatter_(dim=-1, index=sorted_indices, src=sorted_remove)
-        return logits.masked_fill(remove, float("-inf"))
 
     @staticmethod
     def verify_greedy(
@@ -881,9 +909,7 @@ class SpeculativeSampler:
         draft_generated = draft_tokens[:, 1 : k + 1].long()
         matches = sampled_tokens[:, :k] == draft_generated
 
-        accept_length = torch.zeros(
-            bs, dtype=torch.int32, device=draft_tokens.device
-        )
+        accept_length = torch.zeros(bs, dtype=torch.int32, device=draft_tokens.device)
         verified_id = torch.zeros(bs, dtype=torch.int32, device=draft_tokens.device)
         needs_bonus = torch.zeros(bs, dtype=torch.bool, device=draft_tokens.device)
 
@@ -918,9 +944,7 @@ class SpeculativeSampler:
         )
         draft_generated = draft_tokens[:, 1 : k + 1].long()
 
-        accept_length = torch.zeros(
-            bs, dtype=torch.int32, device=draft_tokens.device
-        )
+        accept_length = torch.zeros(bs, dtype=torch.int32, device=draft_tokens.device)
         verified_id = torch.zeros(bs, dtype=torch.int32, device=draft_tokens.device)
         needs_bonus = torch.zeros(bs, dtype=torch.bool, device=draft_tokens.device)
 
@@ -936,16 +960,10 @@ class SpeculativeSampler:
                     accepted = step + 1
                     continue
 
-                correction = torch.clamp(
-                    target_probs[i, step] - draft_probs[i, step], min=0.0
+                correction = SpeculativeSampler._correction_probs(
+                    target_probs[i, step], draft_probs[i, step]
                 )
-                if correction.sum() > 1e-10:
-                    correction = correction / correction.sum()
-                    final_token = torch.multinomial(correction, num_samples=1).squeeze()
-                else:
-                    final_token = torch.multinomial(
-                        target_probs[i, step], num_samples=1
-                    ).squeeze()
+                final_token = torch.multinomial(correction, num_samples=1).squeeze()
                 break
 
             if final_token is None:
@@ -958,6 +976,47 @@ class SpeculativeSampler:
         return accept_length, verified_id, needs_bonus
 
     @staticmethod
+    def verify_token_probabilistic(
+        proposal_tokens: torch.Tensor,
+        target_logits: torch.Tensor,
+        draft_logits: torch.Tensor,
+        *,
+        temperature: float,
+        top_k: int,
+        top_p: float,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Verify one proposal token per request with exact p/q correction."""
+        target_probs = SpeculativeSampler._filtered_probs(
+            target_logits, temperature=temperature, top_k=top_k, top_p=top_p
+        )
+        draft_probs = SpeculativeSampler._filtered_probs(
+            draft_logits, temperature=temperature, top_k=top_k, top_p=top_p
+        )
+        token_index = proposal_tokens.long().unsqueeze(-1)
+        p_x = target_probs.gather(-1, token_index).squeeze(-1)
+        q_x = draft_probs.gather(-1, token_index).squeeze(-1)
+        accept_prob = torch.where(
+            q_x > 0,
+            torch.clamp(p_x / q_x, max=1.0),
+            torch.ones_like(p_x),
+        )
+        accepted = torch.rand_like(accept_prob) < accept_prob
+        correction = SpeculativeSampler._correction_probs(target_probs, draft_probs)
+        corrected_tokens = torch.multinomial(correction, num_samples=1).squeeze(-1)
+        output_tokens = torch.where(accepted, proposal_tokens.long(), corrected_tokens)
+        return output_tokens, accepted
+
+    @staticmethod
+    def _correction_probs(
+        target_probs: torch.Tensor, draft_probs: torch.Tensor
+    ) -> torch.Tensor:
+        """Return normalized ``(p - q)+``, with a stable target fallback."""
+        correction = torch.clamp(target_probs - draft_probs, min=0.0)
+        correction_sum = correction.sum(dim=-1, keepdim=True)
+        normalized = correction / correction_sum.clamp_min(1e-10)
+        return torch.where(correction_sum > 1e-10, normalized, target_probs)
+
+    @staticmethod
     def _filtered_probs(
         logits: torch.Tensor,
         *,
@@ -965,26 +1024,37 @@ class SpeculativeSampler:
         top_k: int,
         top_p: float,
     ) -> torch.Tensor:
-        if temperature < 1e-6 or top_k == 1:
-            probs = torch.zeros_like(logits)
-            probs.scatter_(
-                dim=-1,
-                index=torch.argmax(logits, dim=-1, keepdim=True),
-                value=1.0,
-            )
-            return probs
+        vocab_size = logits.shape[-1]
+        flat_logits = logits.reshape(-1, vocab_size)
+        temperatures = SpeculativeSampler._expand_parameter(
+            temperature, logits, dtype=logits.dtype, name="temperature"
+        )
+        top_ks = SpeculativeSampler._expand_parameter(
+            top_k, logits, dtype=torch.long, name="top_k"
+        )
+        top_ps = SpeculativeSampler._expand_parameter(
+            top_p, logits, dtype=logits.dtype, name="top_p"
+        )
 
-        scaled = logits / temperature
-        if top_k > 0 and top_k < scaled.shape[-1]:
-            top_k_values, _ = torch.topk(scaled, top_k, dim=-1)
-            min_top_k = top_k_values[..., -1].unsqueeze(-1)
-            scaled = torch.where(
-                scaled < min_top_k,
-                torch.full_like(scaled, float("-inf")),
-                scaled,
-            )
-        if top_p < 1.0:
-            flat = scaled.reshape(-1, scaled.shape[-1])
-            flat = SpeculativeSampler._apply_top_p(flat, top_p)
-            scaled = flat.reshape_as(scaled)
-        return torch.softmax(scaled, dim=-1)
+        greedy = (temperatures < 1e-6) | (top_ks == 1)
+        safe_temperatures = torch.where(
+            greedy, torch.ones_like(temperatures), temperatures
+        )
+        scaled = flat_logits / safe_temperatures.unsqueeze(-1)
+
+        effective_top_ks = torch.where(
+            top_ks <= 0,
+            torch.full_like(top_ks, vocab_size),
+            torch.clamp(top_ks, max=vocab_size),
+        )
+        probs = torch.softmax(scaled, dim=-1)
+        filtered_probs = top_k_top_p_normalize_probs(probs, effective_top_ks, top_ps)
+
+        greedy_probs = torch.zeros_like(filtered_probs)
+        greedy_probs.scatter_(
+            dim=-1,
+            index=torch.argmax(flat_logits, dim=-1, keepdim=True),
+            value=1.0,
+        )
+        filtered_probs = torch.where(greedy.unsqueeze(-1), greedy_probs, filtered_probs)
+        return filtered_probs.reshape_as(logits)

@@ -19,6 +19,7 @@ python -m py_compile \
   "$repo_dir/sglang/python/sglang/srt/speculative/contrastive_batch.py" \
   "$repo_dir/sglang/python/sglang/srt/speculative/contrastive_core.py" \
   "$repo_dir/sglang/python/sglang/srt/speculative/contrastive_runtime.py" \
+  "$repo_dir/sglang/python/sglang/srt/speculative/sampling_utils.py" \
   "$repo_dir/sglang/python/sglang/srt/speculative/contrastive_utils.py" \
   "$repo_dir/sglang/python/sglang/srt/speculative/ngram_utils.py" \
   "$repo_dir/sglang/python/sglang/srt/speculative/ngram_dcd_worker.py" \

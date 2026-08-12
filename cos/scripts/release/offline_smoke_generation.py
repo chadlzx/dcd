@@ -18,7 +18,9 @@ from transformers import AutoTokenizer
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run an offline smoke generation request.")
+    parser = argparse.ArgumentParser(
+        description="Run an offline smoke generation request."
+    )
     parser.add_argument("--model-path", required=True)
     parser.add_argument("--tokenizer-path")
     parser.add_argument("--prompt", required=True)
@@ -27,12 +29,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--method", required=True)
     parser.add_argument("--algorithm", required=True)
     parser.add_argument("--temperature", type=float, default=0.0)
+    parser.add_argument("--top-p", type=float, default=1.0)
+    parser.add_argument("--top-k", type=int, default=-1)
     parser.add_argument("--max-new-tokens", type=int, default=16)
     parser.add_argument("--context-length", type=int, default=1024)
     parser.add_argument("--mem-fraction-static", type=float, default=0.35)
     parser.add_argument("--tp-size", type=int, default=1)
     parser.add_argument("--require-meta", action="store_true")
-    parser.add_argument("--use-chat-template", choices=["auto", "always", "never"], default="auto")
+    parser.add_argument(
+        "--use-chat-template", choices=["auto", "always", "never"], default="auto"
+    )
     parser.add_argument("--small-model-path")
     parser.add_argument("--draft-model-path")
     parser.add_argument("--speculative-algorithm")
@@ -156,15 +162,17 @@ def main() -> None:
         "sampling_params": {
             "temperature": args.temperature,
             "max_new_tokens": args.max_new_tokens,
-            "top_p": 1.0,
-            "top_k": -1,
+            "top_p": args.top_p,
+            "top_k": args.top_k,
             "stop": None,
         },
         "engine_config": engine_config,
         "use_chat_template": use_chat_template,
     }
     if args.request_path:
-        Path(args.request_path).write_text(json.dumps(request_payload, ensure_ascii=False, indent=2))
+        Path(args.request_path).write_text(
+            json.dumps(request_payload, ensure_ascii=False, indent=2)
+        )
 
     response = run_engine_generation(
         engine_config=engine_config,
@@ -184,8 +192,14 @@ def main() -> None:
     meta_info = response.get("meta_info")
     if args.require_meta:
         if not isinstance(meta_info, dict):
-            raise SystemExit(f"missing meta_info for {args.method}/{args.algorithm}: {response}")
-        missing = [key for key in ("prompt_tokens", "completion_tokens") if key not in meta_info]
+            raise SystemExit(
+                f"missing meta_info for {args.method}/{args.algorithm}: {response}"
+            )
+        missing = [
+            key
+            for key in ("prompt_tokens", "completion_tokens")
+            if key not in meta_info
+        ]
         if missing:
             raise SystemExit(
                 f"missing required meta_info keys for {args.method}/{args.algorithm}: {missing}; response={response}"

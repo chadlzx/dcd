@@ -18,6 +18,7 @@ from sglang.srt.speculative.contrastive_runtime import (
     sync_amateur_batch_state,
 )
 from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
+from sglang.srt.speculative.sampling_utils import top_k_top_p_normalize_probs
 
 
 class _Raises:
@@ -87,7 +88,9 @@ def test_explicit_method_normalizes_legacy_flags():
 def test_legacy_method_aliases_map_to_canonical_methods():
     assert ContrastiveMethod.from_string("scd_opt") == ContrastiveMethod.LINEAR_DCD
     assert ContrastiveMethod.from_string("cos") == ContrastiveMethod.LOOKAHEAD_DCD
-    assert ContrastiveMethod.from_string("pure_contrastive") == ContrastiveMethod.PURE_CD
+    assert (
+        ContrastiveMethod.from_string("pure_contrastive") == ContrastiveMethod.PURE_CD
+    )
     assert ContrastiveMethod.from_string("contrastive") == ContrastiveMethod.DCD
 
 
@@ -132,15 +135,13 @@ def test_worker_import_paths_use_renamed_modules():
     assert (
         ContrastiveMethodConfig.from_server_args(
             _args(contrastive_method="dcd", speculative_draft_model_path="draft")
-        )
-        .method
+        ).method
         == ContrastiveMethod.DCD
     )
     assert (
         ContrastiveMethodConfig.from_server_args(
             _args(contrastive_method="linear_dcd")
-        )
-        .method
+        ).method
         == ContrastiveMethod.LINEAR_DCD
     )
 
@@ -266,6 +267,97 @@ def test_sampler_greedy_returns_first_rejection_token():
     assert accept_len.tolist() == [0]
     assert verified_id.tolist() == [3]
     assert needs_bonus.tolist() == [False]
+
+
+def test_filtered_probs_applies_top_p_to_every_position():
+    logits = torch.log(
+        torch.tensor(
+            [
+                [[0.55, 0.30, 0.15], [0.45, 0.35, 0.20]],
+                [[0.60, 0.25, 0.15], [0.50, 0.30, 0.20]],
+            ]
+        )
+    )
+
+    probs = SpeculativeSampler._filtered_probs(
+        logits, temperature=1.0, top_k=-1, top_p=0.7
+    )
+
+    assert probs.shape == logits.shape
+    assert torch.allclose(probs.sum(dim=-1), torch.ones((2, 2)))
+    assert torch.all(probs[..., 2] == 0)
+
+
+def test_filtered_probs_supports_per_request_sampling_parameters():
+    logits = torch.tensor(
+        [
+            [[0.0, 4.0, 1.0], [3.0, 0.0, 1.0]],
+            [[2.0, 1.0, 0.0], [0.0, 1.0, 2.0]],
+        ]
+    )
+
+    probs = SpeculativeSampler._filtered_probs(
+        logits,
+        temperature=torch.tensor([0.0, 1.0]),
+        top_k=torch.tensor([-1, 2]),
+        top_p=torch.tensor([1.0, 0.8]),
+    )
+
+    assert probs[0, 0].tolist() == [0.0, 1.0, 0.0]
+    assert probs[0, 1].tolist() == [1.0, 0.0, 0.0]
+    assert torch.allclose(probs[1].sum(dim=-1), torch.ones(2))
+    assert torch.all((probs[1] > 0).sum(dim=-1) <= 2)
+
+
+def test_filtered_probs_matches_joint_top_k_top_p_policy():
+    logits = torch.log(torch.tensor([[0.40, 0.30, 0.20, 0.10]]))
+
+    probs = SpeculativeSampler._filtered_probs(
+        logits, temperature=1.0, top_k=2, top_p=0.5
+    )
+
+    # SGLang's joint filter computes the top-p prefix from the original
+    # distribution and intersects it with top-k.  Applying top-k first and
+    # renormalizing would incorrectly drop token 1 in this example.
+    expected = torch.tensor([[4.0 / 7.0, 3.0 / 7.0, 0.0, 0.0]])
+    assert torch.allclose(probs, expected)
+
+    helper_probs = top_k_top_p_normalize_probs(
+        torch.softmax(logits, dim=-1),
+        torch.tensor([2]),
+        torch.tensor([0.5]),
+    )
+    assert torch.allclose(helper_probs, expected)
+
+
+def test_probabilistic_token_verification_preserves_filtered_target_distribution():
+    # This is the one-step speculative-sampling identity: drawing x ~ q,
+    # accepting with min(1, p(x)/q(x)), and otherwise drawing from (p-q)+
+    # must produce p.  Use top-p here so the test also catches mismatched
+    # proposal/verification filtering.
+    torch.manual_seed(1234)
+    num_samples = 100_000
+    target_logits = torch.log(torch.tensor([[0.55, 0.30, 0.15]])).repeat(num_samples, 1)
+    draft_logits = torch.log(torch.tensor([[0.10, 0.20, 0.70]])).repeat(num_samples, 1)
+    draft_probs = SpeculativeSampler._filtered_probs(
+        draft_logits, temperature=1.0, top_k=-1, top_p=0.7
+    )
+    proposal_tokens = torch.multinomial(draft_probs, num_samples=1).squeeze(-1)
+
+    output_tokens, _ = SpeculativeSampler.verify_token_probabilistic(
+        proposal_tokens,
+        target_logits,
+        draft_logits,
+        temperature=1.0,
+        top_k=-1,
+        top_p=0.7,
+    )
+
+    empirical = torch.bincount(output_tokens, minlength=3).float() / num_samples
+    expected = SpeculativeSampler._filtered_probs(
+        target_logits[:1], temperature=1.0, top_k=-1, top_p=0.7
+    )[0]
+    assert torch.allclose(empirical, expected, atol=0.01)
 
 
 def test_batch_state_guard_restores_on_exception():

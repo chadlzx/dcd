@@ -392,8 +392,12 @@ class ContrastiveCore:
             model_worker_batch = batch.get_model_worker_batch()
             model_worker_batch.capture_hidden_mode = CaptureHiddenMode.FULL
 
+            # The amateur logits are combined with the target logits below.  Sampling
+            # here would mutate them in-place into probabilities for non-greedy
+            # requests, so always keep the raw logits.
             logits_output, next_token_ids, _ = self.small_worker.forward_batch_generation(
                 model_worker_batch,
+                skip_sample=True,
             )
         
         return logits_output, next_token_ids

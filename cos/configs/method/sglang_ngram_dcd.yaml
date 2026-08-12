@@ -11,6 +11,12 @@ engine_type: sglang
 small_model: null
 alpha: 0.0
 
+generate:
+  temperature: 0.0
+  max_tokens: 256
+  top_p: 1.0
+  top_k: -1
+
 llm:
   model: ${..model}
   trust_remote_code: true

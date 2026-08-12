@@ -364,7 +364,7 @@ class DCDWorker(EAGLEWorker):
     
     def forward_target_extend(
         self, batch: ScheduleBatch
-    ) -> Tuple[LogitsProcessorOutput, torch.Tensor, int, Optional[torch.Tensor]]:
+    ) -> Tuple[LogitsProcessorOutput, ModelWorkerBatch, int, Optional[torch.Tensor]]:
         """Run the target extend.
 
         Args:
@@ -372,7 +372,7 @@ class DCDWorker(EAGLEWorker):
 
         Returns:
             logits_output: The output of logits. It will contain the full hidden states.
-            next_token_ids: Next token ids generated.
+            model_worker_batch: The target batch used to construct sampling metadata.
             bid: The model batch ID. Used for overlap schedule.
         """
         # Forward with the target model and get hidden states.
@@ -381,12 +381,16 @@ class DCDWorker(EAGLEWorker):
         model_worker_batch.capture_hidden_mode = CaptureHiddenMode.FULL
         # model_worker_batch.return_logprob = True
         # model_worker_batch.top_logprobs_nums = [0,1,2,3,4]
-        logits_output, next_token_ids, _ = self.target_worker.forward_batch_generation(
+        # Keep raw target logits.  The regular sampler mutates logits in-place for
+        # non-greedy requests; DCD must combine the unmodified target and amateur
+        # logits before applying the request sampling policy.
+        logits_output, _, _ = self.target_worker.forward_batch_generation(
             model_worker_batch,
+            skip_sample=True,
         )
         return (
             logits_output,
-            next_token_ids,
+            model_worker_batch,
             model_worker_batch.bid,
             model_worker_batch.seq_lens_cpu,
         )
@@ -420,7 +424,7 @@ class DCDWorker(EAGLEWorker):
             # Target model generates first token + captures hidden states for draft
             original_input_ids = batch.input_ids.clone()
             
-            logits_output, next_token_ids, bid, seq_lens_cpu = (
+            logits_output, model_worker_batch, bid, seq_lens_cpu = (
                 self.forward_target_extend(batch)
             )
             
@@ -451,19 +455,29 @@ class DCDWorker(EAGLEWorker):
                 mode=self.contrastive_mode,
             )
 
-            probs = torch.softmax(contrastive_logits, dim=-1)  # [batch_size, vocab_size]
-            contrastive_token_ids = torch.max(probs, dim=-1).indices  # Greedy sampling
+            # Apply the same request-level sampler used by the target worker.  This
+            # preserves temperature/top-k/top-p/min-p and deterministic-sampling
+            # behavior instead of forcing the first DCD token to be greedy.
+            contrastive_logits_output = LogitsProcessorOutput(
+                next_token_logits=contrastive_logits,
+                hidden_states=logits_output.hidden_states,
+            )
+            forward_batch = ForwardBatch.init_new(
+                model_worker_batch, self.target_worker.model_runner
+            )
+            contrastive_token_ids = self.target_worker.model_runner.sample(
+                contrastive_logits_output, forward_batch
+            )
 
 
-            # Draft model captures hidden states for future speculation
-            # 理论上，这里应该使用 next_token_ids 和 next_small_token_ids 的对比分布进行采样 而不是 直接使用 next_token_ids
-            # 但为了简化实现，我们暂时忽略这个差异，直接使用 next_token_ids
+            # Draft model captures hidden states for future speculation using the
+            # token sampled from the final contrastive distribution.
             with self.draft_tp_context(self.draft_model_runner.tp_group):
                 self.forward_draft_extend(
                     batch, logits_output.hidden_states, contrastive_token_ids, seq_lens_cpu
                 )
             
-            return logits_output, contrastive_token_ids, bid, 0, False
+            return contrastive_logits_output, contrastive_token_ids, bid, 0, False
         else:
             
             # Draft phase: Reuse EAGLE's draft (detailed timing inside draft_forward)

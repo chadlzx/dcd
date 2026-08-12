@@ -27,6 +27,8 @@ small_model=${DCD_SMOKE_SMALL_MODEL:-}
 draft_model=${DCD_SMOKE_DRAFT_MODEL:-}
 alpha=${DCD_SMOKE_ALPHA:-}
 temperature=${DCD_SMOKE_TEMPERATURE:-0}
+top_p=${DCD_SMOKE_TOP_P:-1.0}
+top_k=${DCD_SMOKE_TOP_K:--1}
 contrastive_temperature=${DCD_SMOKE_CONTRASTIVE_TEMPERATURE:-1.0}
 plausibility_threshold=${DCD_SMOKE_PLAUSIBILITY_THRESHOLD:-0.1}
 max_new_tokens=${DCD_SMOKE_MAX_NEW_TOKENS:-16}
@@ -391,6 +393,8 @@ offline_cmd=(
   --method "$method"
   --algorithm "$algorithm"
   --temperature "$temperature"
+  --top-p "$top_p"
+  --top-k "$top_k"
   --max-new-tokens "$max_new_tokens"
   --context-length "$context_length"
   --mem-fraction-static "$mem_fraction_static"

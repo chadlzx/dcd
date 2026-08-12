@@ -147,8 +147,6 @@ cluster submission behavior.
 
 - `scd` and `cos` require `page_size=1`.
 - `scd` and `cos` do not support DP attention or `dp_size > 1`.
-- `scd` applies the first request's sampling parameters across a batch; do not
-  mix sampling parameters within one `scd` batch.
 - `cos` requires `max_running_requests=1`.
 - Performance numbers are hardware-, driver-, model-, and workload-sensitive.
 

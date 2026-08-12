@@ -17,6 +17,7 @@ from sglang.srt.environ import envs
 from sglang.srt.layers.attention.utils import create_flashinfer_kv_indices_triton
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.layers.sampler import apply_custom_logit_processor
+from sglang.srt.speculative.sampling_utils import top_k_top_p_normalize_probs
 from sglang.srt.managers.schedule_batch import (
     Req,
     ScheduleBatch,
@@ -30,8 +31,6 @@ from sglang.srt.utils import is_cuda, is_hip, next_power_of_2
 if is_cuda():
     from sgl_kernel import (
         fast_topk,
-        top_k_renorm_prob,
-        top_p_renorm_prob,
         tree_speculative_sampling_target_only,
         verify_tree_greedy,
     )
@@ -475,19 +474,15 @@ class EagleVerifyInput:
             target_probs = F.softmax(
                 logits_output.next_token_logits / expanded_temperature, dim=-1
             )  # (bs * draft_token_num, vocab_size)
-            target_probs = top_k_renorm_prob(
-                target_probs,
-                torch.repeat_interleave(
-                    sampling_info.top_ks, self.draft_token_num, dim=0
-                ),
-            )  # (bs * draft_token_num, vocab_size)
-            if not torch.all(sampling_info.top_ps == 1.0):
-                target_probs = top_p_renorm_prob(
-                    target_probs,
-                    torch.repeat_interleave(
-                        sampling_info.top_ps, self.draft_token_num, dim=0
-                    ),
-                )
+            expanded_top_ks = torch.repeat_interleave(
+                sampling_info.top_ks, self.draft_token_num, dim=0
+            )
+            expanded_top_ps = torch.repeat_interleave(
+                sampling_info.top_ps, self.draft_token_num, dim=0
+            )
+            target_probs = top_k_top_p_normalize_probs(
+                target_probs, expanded_top_ks, expanded_top_ps
+            )
             target_probs = target_probs.reshape(bs, self.draft_token_num, -1)
 
             draft_probs = torch.zeros(
