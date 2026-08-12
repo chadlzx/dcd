@@ -32,9 +32,12 @@ and FlashInfer 0.4.0rc1 in `sglang/python/pyproject.toml`. Exact GPU memory
 requirements depend on the selected expert, amateur, and draft checkpoints;
 the main 8B/1B/EAGLE3 configuration should be run on an 80 GB-class GPU.
 
-The final release gate records the exact driver and GPU used for the public
-smoke test. Until that gate is recorded, treat the stack above as the supported
-target rather than a claim that every compatible system has been tested.
+The release was validated on an NVIDIA H200 (143,771 MiB, compute capability
+9.0) with driver 595.71.05, Python 3.11.15, CUDA 12.8, and PyTorch
+2.8.0+cu128. The full method matrix completed generation, and DCD, NGRAM-DCD,
+SCD, and CoS also completed probabilistic generation with
+`temperature=0.8`, `top_p=0.8`, and `top_k=20`. This is the tested reference
+environment, not a claim that every compatible system has been validated.
 
 ## Installation
 
