@@ -3,9 +3,11 @@
 This is the initial research-artifact release for *Decoupled Contrastive
 Decoding via Expert-Aligned Drafting*.
 
+Paper: https://arxiv.org/abs/2608.12913
+
 ## Included
 
-- The minimal CoS experiment harness and launch configurations.
+- The minimal CoS experiment package and launch configurations.
 - The vendored SGLang Python runtime required by DCD, NGRAM-DCD, SCD, CoS,
   vanilla contrastive decoding, EAGLE3, and the retained baselines.
 - Focused correctness, import, environment, dry-run, and GPU smoke gates.

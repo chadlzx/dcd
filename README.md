@@ -1,13 +1,14 @@
 # DCD
 
-Official runtime and experiment harness for **Decoupled Contrastive Decoding
+Official runtime and experiment package for **Decoupled Contrastive Decoding
 via Expert-Aligned Drafting**.
 
 This repository is the minimal code artifact accompanying the paper. It
-contains the CoS-based experiment harness and the SGLang runtime required to
-execute DCD and its retained comparison methods. It does not contain paper
-tables, generated paper artifacts, benchmark data, model weights, cached
-answers, or the original result files used to produce the paper's numbers.
+contains the CoS-based experiment configurations and launch scripts together
+with the SGLang runtime required to execute DCD and its retained comparison
+methods. It does not contain paper tables, generated paper artifacts, benchmark
+data, model weights, cached answers, or the original result files used to
+produce the paper's numbers.
 
 ## Release scope
 
@@ -162,5 +163,6 @@ software license and are summarized in `THIRD_PARTY_ASSETS.md`.
 
 ## Citation
 
-GitHub renders citation metadata from `CITATION.cff`. The arXiv identifier will
-be added after the paper is announced.
+The accompanying paper is available as
+[arXiv:2608.12913](https://arxiv.org/abs/2608.12913). GitHub renders the full
+citation metadata from `CITATION.cff`.

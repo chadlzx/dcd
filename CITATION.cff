@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite the accompanying DCD paper."
-title: "DCD: Decoupled Contrastive Decoding Runtime and Experiment Harness"
+title: "DCD: Decoupled Contrastive Decoding Runtime and Experiment Package"
 type: software
 version: 0.1.0
 repository-code: "https://github.com/chadlzx/dcd"
@@ -23,6 +23,8 @@ preferred-citation:
   type: article
   title: "Decoupled Contrastive Decoding via Expert-Aligned Drafting"
   year: 2026
+  doi: "10.48550/arXiv.2608.12913"
+  url: "https://arxiv.org/abs/2608.12913"
   authors:
     - family-names: Liu
       given-names: Zhixuan
